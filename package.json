@@ -15,7 +15,9 @@
     "eval:bt:bm25": "source .env 2>/dev/null; uv run --script eval/bt_eval.py --strategy bm25",
     "eval:bt:semantic": "source .env 2>/dev/null; uv run --script eval/bt_eval.py --strategy semantic",
     "eval:bt:hybrid": "source .env 2>/dev/null; uv run --script eval/bt_eval.py --strategy hybrid",
-    "eval:bt:hybrid_meta": "source .env 2>/dev/null; uv run --script eval/bt_eval.py --strategy hybrid_meta"
+    "eval:bt:hybrid_meta": "source .env 2>/dev/null; uv run --script eval/bt_eval.py --strategy hybrid_meta",
+    "eval:bt:hybrid_reranked": "source .env 2>/dev/null; uv run --script eval/bt_eval.py --strategy hybrid_reranked",
+    "rerank-server": "uv run --script ingest/rerank_server.py"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.87.0",

@@ -184,11 +184,41 @@ def retrieve_hybrid_meta(conn: sqlite3.Connection, query: str, top_k: int = 20) 
     return fused[:top_k]
 
 
+def retrieve_hybrid_reranked(conn: sqlite3.Connection, query: str, top_k: int = 20) -> list[int]:
+    from sentence_transformers import CrossEncoder
+
+    if not hasattr(retrieve_hybrid_reranked, "_reranker"):
+        retrieve_hybrid_reranked._reranker = CrossEncoder("cross-encoder/ms-marco-MiniLM-L-6-v2")
+
+    candidates = retrieve_hybrid_meta(conn, query, 100)
+    if not candidates:
+        return []
+
+    parsed = parse_query_with_llm(query)
+    rerank_query = parsed.get("search_query", query)
+
+    texts = []
+    for oid in candidates:
+        chunks = conn.execute(
+            "SELECT text FROM chunks WHERE opinion_id = ? ORDER BY chunk_index LIMIT 3",
+            (oid,),
+        ).fetchall()
+        text = " ".join(c[0] for c in chunks)[:1500]
+        texts.append(text)
+
+    pairs = [[rerank_query, t] for t in texts]
+    scores = retrieve_hybrid_reranked._reranker.predict(pairs)
+
+    ranked = sorted(zip(candidates, scores), key=lambda x: -x[1])
+    return [oid for oid, _ in ranked[:top_k]]
+
+
 STRATEGIES = {
     "bm25": retrieve_bm25,
     "semantic": retrieve_semantic,
     "hybrid": retrieve_hybrid,
     "hybrid_meta": retrieve_hybrid_meta,
+    "hybrid_reranked": retrieve_hybrid_reranked,
 }
 
 

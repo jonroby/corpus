@@ -1,6 +1,7 @@
 import { Database } from "bun:sqlite";
 import { serve } from "bun";
 import * as sqliteVec from "sqlite-vec";
+import Anthropic from "@anthropic-ai/sdk";
 import index from "./index.html";
 import { parseQuery } from "./query_parser";
 
@@ -9,6 +10,7 @@ Database.setCustomSQLite("/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib");
 
 const DB_PATH = process.env.DB_PATH || "./db/scotus.db";
 const EMBED_URL = process.env.EMBED_URL || "http://127.0.0.1:7900/embed";
+const RERANK_URL = process.env.RERANK_URL || "http://127.0.0.1:7901/rerank";
 
 const db = new Database(DB_PATH, { readonly: true });
 sqliteVec.load(db);
@@ -344,6 +346,78 @@ async function searchHybridMeta(rawQuery: string, queryEmbedding: Float32Array, 
 }
 
 // ---------------------------------------------------------------------------
+// Reranked hybrid search (Iteration 5)
+// ---------------------------------------------------------------------------
+
+async function rerankTexts(query: string, texts: string[]): Promise<number[]> {
+  const res = await fetch(RERANK_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ query, texts }),
+  });
+  if (!res.ok) throw new Error(`Rerank server error: ${res.status}`);
+  const data = await res.json() as { scores: number[] };
+  return data.scores;
+}
+
+async function searchHybridReranked(rawQuery: string, queryEmbedding: Float32Array, limit: number, offset: number) {
+  const parsed = await parseQuery(rawQuery);
+
+  // Retrieve top-100 candidates with metadata-aware hybrid
+  const bm25Ids = getFilteredBm25Ranked(parsed.search_query, 100, parsed.author, parsed.opinion_type, parsed.date_from, parsed.date_to);
+  const semanticIds = getFilteredSemanticRanked(queryEmbedding, 100, parsed.author, parsed.opinion_type, parsed.date_from, parsed.date_to);
+  const fused = fusionRRF([bm25Ids, semanticIds]);
+  const candidates = fused.slice(0, 100);
+
+  // Fetch text for each candidate (first chunk or truncated opinion)
+  const candidateTexts: string[] = [];
+  const candidateMeta: any[] = [];
+  for (const opinionId of candidates) {
+    const chunk = db.query("SELECT text FROM chunks WHERE opinion_id = ? ORDER BY chunk_index LIMIT 3").all(opinionId) as { text: string }[];
+    const text = chunk.map(c => c.text).join(" ").slice(0, 1500);
+    candidateTexts.push(text);
+
+    const row = db.query(`
+      SELECT o.id AS opinion_id, o.case_id, o.type, o.author_str, o.per_curiam,
+             c.case_name, c.date_filed, c.citation_count, c.citations
+      FROM opinions o JOIN cases c ON c.id = o.case_id WHERE o.id = ?
+    `).get(opinionId);
+    candidateMeta.push(row);
+  }
+
+  // Rerank
+  const scores = await rerankTexts(parsed.search_query, candidateTexts);
+
+  // Sort by reranker score descending
+  const indexed = scores.map((score, i) => ({ score, i }));
+  indexed.sort((a, b) => b.score - a.score);
+
+  const paged = indexed.slice(offset, offset + limit);
+
+  const results = paged.map(({ i }) => {
+    const row = candidateMeta[i];
+    if (!row) return null;
+
+    let snippet = "";
+    const ftsQuery = sanitizeFtsQuery(parsed.search_query);
+    const ftsSnippet = db.query(`
+      SELECT snippet(opinions_fts, 0, '<mark>', '</mark>', '…', 40) AS s
+      FROM opinions_fts WHERE opinions_fts.rowid = ? AND opinions_fts MATCH ?
+    `).get(row.opinion_id, ftsQuery) as { s: string } | null;
+
+    if (ftsSnippet) {
+      snippet = ftsSnippet.s;
+    } else {
+      snippet = candidateTexts[i]?.slice(0, 300) || "";
+    }
+
+    return { ...row, snippet, rank: 0 };
+  }).filter(Boolean);
+
+  return { results, total: candidates.length, parsed };
+}
+
+// ---------------------------------------------------------------------------
 // Filters (shared)
 // ---------------------------------------------------------------------------
 
@@ -397,9 +471,14 @@ const server = serve({
         const offset = parseInt(url.searchParams.get("offset") || "0");
         const { where, bindings } = buildFilters(url.searchParams);
 
-        if (strategy === "semantic" || strategy === "hybrid" || strategy === "hybrid_meta") {
+        if (strategy === "semantic" || strategy === "hybrid" || strategy === "hybrid_meta" || strategy === "hybrid_reranked") {
           try {
             const queryEmbedding = await embedQuery(q);
+
+            if (strategy === "hybrid_reranked") {
+              const { results, total, parsed } = await searchHybridReranked(q, queryEmbedding, limit, offset);
+              return Response.json({ results, total, limit, offset, strategy, parsed });
+            }
 
             if (strategy === "hybrid_meta") {
               const { results, total, parsed } = await searchHybridMeta(q, queryEmbedding, limit, offset);
@@ -454,6 +533,105 @@ const server = serve({
         `).all();
 
         return Response.json({ authors });
+      },
+    },
+
+    "/api/ask": {
+      POST: async (req) => {
+        const body = await req.json() as { question: string };
+        const question = body.question?.trim();
+        if (!question) return Response.json({ error: "Missing question" }, { status: 400 });
+
+        // Retrieve top chunks using hybrid_reranked pipeline
+        let queryEmbedding: Float32Array;
+        try {
+          queryEmbedding = await embedQuery(question);
+        } catch {
+          return Response.json({ error: "Embed server unavailable" }, { status: 503 });
+        }
+
+        const parsed = await parseQuery(question);
+
+        const bm25Ids = getFilteredBm25Ranked(parsed.search_query, 50, parsed.author, parsed.opinion_type, parsed.date_from, parsed.date_to);
+        const semanticIds = getFilteredSemanticRanked(queryEmbedding, 50, parsed.author, parsed.opinion_type, parsed.date_from, parsed.date_to);
+        const fused = fusionRRF([bm25Ids, semanticIds]);
+        const topIds = fused.slice(0, 10);
+
+        // Build context with source IDs
+        const sources: { id: number; case_id: number; case_name: string; author: string; type: string; date: string; text: string }[] = [];
+        for (const opinionId of topIds) {
+          const meta = db.query(`
+            SELECT o.id, o.type, o.author_str, c.case_name, c.date_filed, o.case_id
+            FROM opinions o JOIN cases c ON c.id = o.case_id WHERE o.id = ?
+          `).get(opinionId) as any;
+          if (!meta) continue;
+
+          const chunks = db.query(
+            "SELECT text FROM chunks WHERE opinion_id = ? ORDER BY chunk_index LIMIT 3"
+          ).all(opinionId) as { text: string }[];
+          const text = chunks.map(c => c.text).join("\n\n").slice(0, 2000);
+
+          sources.push({
+            id: meta.id,
+            case_id: meta.case_id,
+            case_name: meta.case_name,
+            author: meta.author_str || (meta.type === "per_curiam" ? "Per Curiam" : "Unknown"),
+            type: meta.type,
+            date: meta.date_filed,
+            text,
+          });
+        }
+
+        if (sources.length === 0) {
+          return Response.json({ answer: "I don't have enough information to answer this question based on the available opinions.", sources: [] });
+        }
+
+        const contextBlock = sources.map((s, i) =>
+          `[Source ${i + 1}] ${s.case_name} (${s.date}, ${s.author}, ${s.type})\n${s.text}`
+        ).join("\n\n---\n\n");
+
+        const anthropic = new Anthropic();
+        const stream = anthropic.messages.stream({
+          model: "claude-sonnet-4-20250514",
+          max_tokens: 1500,
+          system: `You are a legal research assistant. Answer the user's question using ONLY the provided source passages from Supreme Court opinions.
+
+Rules:
+- Cite sources inline using [Source N] format (e.g., [Source 1], [Source 3])
+- Every factual claim must have a citation
+- If the sources don't contain enough information to answer fully, say so explicitly
+- Be concise and direct
+- Do not invent information not present in the sources`,
+          messages: [{
+            role: "user",
+            content: `Question: ${question}\n\nSources:\n\n${contextBlock}`,
+          }],
+        });
+
+        // Stream the response as SSE
+        const encoder = new TextEncoder();
+        const readable = new ReadableStream({
+          async start(controller) {
+            // Send sources first
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: "sources", sources: sources.map(s => ({ id: s.id, case_id: s.case_id, case_name: s.case_name, author: s.author, type: s.type, date: s.date })) })}\n\n`));
+
+            for await (const event of stream) {
+              if (event.type === "content_block_delta" && event.delta.type === "text_delta") {
+                controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: "text", text: event.delta.text })}\n\n`));
+              }
+            }
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: "done" })}\n\n`));
+            controller.close();
+          },
+        });
+
+        return new Response(readable, {
+          headers: {
+            "Content-Type": "text/event-stream",
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+          },
+        });
       },
     },
   },

@@ -129,7 +129,29 @@ The 23 test queries span 6 categories: `exact_term`, `conceptual`, `metadata`, `
 
 **Weaknesses:** Adds ~500ms-1s latency for the LLM API call. Costs ~$0.002 per query. Can misparse ambiguous queries. Requires an API key (not fully local).
 
-**Scores:** MRR 30.5%, NDCG@10 19.7%. Best overall scores yet. Metadata queries jumped from 0% to 16.7% MRR — `meta_01` ("Scalia dissents about federalism") went from MISS to R@10=0.70. All other categories held steady. Latency 3s due to LLM call overhead.
+**Scores:** MRR 30.5%, NDCG@10 19.7%. Metadata queries jumped from 0% to 16.7% MRR — `meta_01` ("Scalia dissents about federalism") went from MISS to R@10=0.70. All other categories held steady. Latency 3s due to LLM call overhead.
+
+### 5. Reranked Hybrid (cross-encoder)
+
+**What:** Retrieve top-100 candidates with metadata-aware hybrid, then rerank with a cross-encoder (`cross-encoder/ms-marco-MiniLM-L-6-v2`) to reorder by relevance.
+
+**How it works:** The cross-encoder takes (query, document) pairs and scores them jointly — unlike bi-encoders which embed query and document separately. This "late interaction" is much more accurate because it can attend across both texts. We fetch the first ~1500 chars of each candidate opinion, score all 100, and return the top 20.
+
+**Strengths:** Largest quality jump of any iteration (+39% relative MRR). Compound queries jumped from 8.3% to 50% MRR — the cross-encoder understands whether a passage actually addresses a multi-aspect question. Conceptual queries nearly doubled.
+
+**Weaknesses:** Slowest strategy yet (6.7s avg). Reranking 100 candidates on CPU takes ~3s on top of the LLM parsing and embedding. The model is trained on MS MARCO (web search), not legal text — a legal-specific reranker would likely do better.
+
+**Scores:** MRR 42.5%, NDCG@10 22.9%, R@20 30.6%. Best scores across every metric. Ambiguous queries remain near 0% — these need query decomposition (iteration 8).
+
+### 6. Generation with Grounded Citations
+
+**What:** An "Ask a Question" mode that retrieves relevant opinion passages, sends them to Claude Sonnet, and streams a synthesized answer with inline citations linking back to source opinions.
+
+**How it works:** The question goes through the full hybrid+meta retrieval pipeline to get the top 10 opinions. The first ~2000 chars of each are sent to Claude as numbered sources with instructions to cite every claim using `[Source N]` format. The response streams via SSE so the user sees the answer as it's generated. Citation markers are rendered as clickable links to the case detail page.
+
+**What this adds:** This is the first iteration that generates text rather than just retrieving it. It doesn't change retrieval scores — it adds a generation layer on top. The quality of the answer depends entirely on the quality of retrieval from previous iterations.
+
+**Not evaluated by the retrieval benchmark.** Generation quality requires different metrics (faithfulness, citation accuracy, answer relevance) which are out of scope for this iteration.
 
 ## Architecture
 

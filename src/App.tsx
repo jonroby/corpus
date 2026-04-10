@@ -22,7 +22,7 @@ interface SearchResponse {
   strategy?: string;
 }
 
-const STRATEGIES = ["bm25", "semantic", "hybrid", "hybrid_meta"] as const;
+const STRATEGIES = ["bm25", "semantic", "hybrid", "hybrid_meta", "hybrid_reranked"] as const;
 type Strategy = typeof STRATEGIES[number];
 
 interface Opinion {
@@ -289,8 +289,148 @@ function CaseView({ caseId, onBack }: { caseId: number; onBack: () => void }) {
   );
 }
 
+interface AskSource {
+  id: number;
+  case_id: number;
+  case_name: string;
+  author: string;
+  type: string;
+  date: string;
+}
+
+function AskView({ onCaseClick }: { onCaseClick: (id: number) => void }) {
+  const [question, setQuestion] = useState("");
+  const [answer, setAnswer] = useState("");
+  const [sources, setSources] = useState<AskSource[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+
+  async function handleAsk(e: React.FormEvent) {
+    e.preventDefault();
+    if (!question.trim()) return;
+
+    setLoading(true);
+    setError("");
+    setAnswer("");
+    setSources([]);
+
+    try {
+      const res = await fetch("/api/ask", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ question }),
+      });
+
+      if (!res.ok) throw new Error();
+
+      const reader = res.body?.getReader();
+      if (!reader) throw new Error();
+
+      const decoder = new TextDecoder();
+      let buffer = "";
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+
+        const lines = buffer.split("\n\n");
+        buffer = lines.pop() || "";
+
+        for (const line of lines) {
+          if (!line.startsWith("data: ")) continue;
+          const data = JSON.parse(line.slice(6));
+          if (data.type === "sources") setSources(data.sources);
+          else if (data.type === "text") setAnswer(prev => prev + data.text);
+        }
+      }
+    } catch {
+      setError("Failed to get answer. Make sure embed server is running.");
+    }
+    setLoading(false);
+  }
+
+  // Replace [Source N] with clickable links
+  function renderAnswer(text: string) {
+    const parts = text.split(/(\[Source \d+\])/g);
+    return parts.map((part, i) => {
+      const match = part.match(/\[Source (\d+)\]/);
+      if (match) {
+        const idx = parseInt(match[1]!) - 1;
+        const source = sources[idx];
+        if (source) {
+          return (
+            <button
+              key={i}
+              onClick={() => onCaseClick(source.case_id)}
+              className="text-blue-600 hover:text-blue-800 text-sm cursor-pointer"
+              title={source.case_name}
+            >
+              [{idx + 1}]
+            </button>
+          );
+        }
+      }
+      return <span key={i}>{part}</span>;
+    });
+  }
+
+  return (
+    <div>
+      <form onSubmit={handleAsk} className="flex gap-2">
+        <input
+          type="text"
+          value={question}
+          onChange={(e) => setQuestion(e.target.value)}
+          placeholder="Ask a question about Supreme Court opinions…"
+          className="flex-1 px-4 py-2.5 border border-stone-300 rounded-md bg-white text-stone-900 placeholder-stone-400 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-transparent text-base"
+        />
+        <button
+          type="submit"
+          disabled={loading}
+          className="px-6 py-2.5 bg-blue-600 text-white rounded-md hover:bg-blue-700 font-medium text-base cursor-pointer disabled:opacity-50"
+        >
+          {loading ? "Thinking…" : "Ask"}
+        </button>
+      </form>
+
+      {error && <p className="text-red-600 mt-4">{error}</p>}
+
+      {(answer || loading) && (
+        <div className="mt-6">
+          <div className="font-serif text-base leading-[1.8] max-w-[720px]">
+            {renderAnswer(answer)}
+            {loading && !answer && <span className="text-stone-400">Retrieving and analyzing opinions…</span>}
+          </div>
+
+          {sources.length > 0 && (
+            <div className="mt-6 border-t border-stone-200 pt-4">
+              <h3 className="text-sm font-semibold text-stone-500 uppercase tracking-wide mb-2">Sources</h3>
+              <ol className="space-y-1">
+                {sources.map((s, i) => (
+                  <li key={s.id} className="text-sm">
+                    <span className="text-stone-400">[{i + 1}]</span>{" "}
+                    <button
+                      onClick={() => onCaseClick(s.case_id)}
+                      className="text-blue-600 hover:text-blue-800 cursor-pointer"
+                    >
+                      {s.case_name}
+                    </button>
+                    <span className="text-stone-400 ml-2">{s.date} — {s.author} ({s.type})</span>
+                  </li>
+                ))}
+              </ol>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function App() {
   const params = getParams();
+  const [mode, setMode] = useState<"search" | "ask">(params.get("mode") === "ask" ? "ask" : "search");
   const [query, setQuery] = useState(params.get("q") || "");
   const [author, setAuthor] = useState(params.get("author") || "");
   const [type, setType] = useState(params.get("type") || "");
@@ -417,8 +557,25 @@ export function App() {
       <header className="mb-8">
         <h1 className="text-2xl font-bold tracking-tight mb-1">SCOTUS Search</h1>
         <p className="text-stone-500 text-sm">Full-text search across Supreme Court opinions, 1953–present</p>
+        <div className="mt-3 flex gap-2">
+          {(["search", "ask"] as const).map((m) => (
+            <button
+              key={m}
+              onClick={() => { setMode(m); setParams({ mode: m === "search" ? null : m }); }}
+              className={`px-3 py-1 text-sm rounded-md cursor-pointer ${
+                mode === m ? "bg-blue-600 text-white" : "bg-stone-200 text-stone-600 hover:bg-stone-300"
+              }`}
+            >
+              {m === "search" ? "Search" : "Ask a Question"}
+            </button>
+          ))}
+        </div>
       </header>
 
+      {mode === "ask" ? (
+        <AskView onCaseClick={handleCaseClick} />
+      ) : (
+      <>
       <SearchBar initial={query} onSearch={handleSearch} />
 
       <div className="mt-3 flex gap-1">
@@ -432,7 +589,7 @@ export function App() {
                 : "bg-stone-200 text-stone-600 hover:bg-stone-300"
             }`}
           >
-            {s === "bm25" ? "BM25 (keyword)" : s === "semantic" ? "Semantic (vector)" : s === "hybrid" ? "Hybrid (RRF)" : "Hybrid + Meta (LLM)"}
+            {{"bm25": "BM25 (keyword)", "semantic": "Semantic (vector)", "hybrid": "Hybrid (RRF)", "hybrid_meta": "Hybrid + Meta (LLM)", "hybrid_reranked": "Reranked (cross-encoder)"}[s]}
           </button>
         ))}
       </div>
@@ -477,6 +634,8 @@ export function App() {
             )}
           </main>
         </div>
+      )}
+      </>
       )}
     </div>
   );

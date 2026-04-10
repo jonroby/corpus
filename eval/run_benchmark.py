@@ -250,11 +250,47 @@ def strategy_hybrid_meta(conn: sqlite3.Connection, query: str, top_k: int) -> li
     return fused[:top_k]
 
 
+def strategy_hybrid_reranked(conn: sqlite3.Connection, query: str, top_k: int) -> list[int]:
+    """Hybrid + metadata + cross-encoder reranking."""
+    from sentence_transformers import CrossEncoder
+
+    if not hasattr(strategy_hybrid_reranked, "_reranker"):
+        strategy_hybrid_reranked._reranker = CrossEncoder("cross-encoder/ms-marco-MiniLM-L-6-v2")
+
+    # Get top-100 candidates from metadata-aware hybrid
+    candidates = strategy_hybrid_meta(conn, query, 100)
+
+    if not candidates:
+        return []
+
+    # Fetch text for reranking (first few chunks per opinion)
+    parsed = parse_query_with_llm(query)
+    rerank_query = parsed.get("search_query", query)
+
+    texts = []
+    for oid in candidates:
+        chunks = conn.execute(
+            "SELECT text FROM chunks WHERE opinion_id = ? ORDER BY chunk_index LIMIT 3",
+            (oid,),
+        ).fetchall()
+        text = " ".join(c[0] for c in chunks)[:1500]
+        texts.append(text)
+
+    # Rerank
+    pairs = [[rerank_query, t] for t in texts]
+    scores = strategy_hybrid_reranked._reranker.predict(pairs)
+
+    # Sort by score descending
+    ranked = sorted(zip(candidates, scores), key=lambda x: -x[1])
+    return [oid for oid, _ in ranked[:top_k]]
+
+
 STRATEGIES = {
     "bm25": strategy_bm25,
     "semantic": strategy_semantic,
     "hybrid": strategy_hybrid_rrf,
     "hybrid_meta": strategy_hybrid_meta,
+    "hybrid_reranked": strategy_hybrid_reranked,
 }
 
 
