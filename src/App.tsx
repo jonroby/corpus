@@ -22,7 +22,7 @@ interface SearchResponse {
   strategy?: string;
 }
 
-const STRATEGIES = ["bm25", "semantic", "hybrid"] as const;
+const STRATEGIES = ["bm25", "semantic", "hybrid", "hybrid_meta"] as const;
 type Strategy = typeof STRATEGIES[number];
 
 interface Opinion {
@@ -432,7 +432,7 @@ export function App() {
                 : "bg-stone-200 text-stone-600 hover:bg-stone-300"
             }`}
           >
-            {s === "bm25" ? "BM25 (keyword)" : s === "semantic" ? "Semantic (vector)" : "Hybrid (RRF)"}
+            {s === "bm25" ? "BM25 (keyword)" : s === "semantic" ? "Semantic (vector)" : s === "hybrid" ? "Hybrid (RRF)" : "Hybrid + Meta (LLM)"}
           </button>
         ))}
       </div>

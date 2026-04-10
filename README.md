@@ -117,7 +117,19 @@ The 23 test queries span 6 categories: `exact_term`, `conceptual`, `metadata`, `
 
 **Weaknesses:** Slower than either individual strategy (runs both). Still can't handle metadata queries. Quality is bounded by the quality of the two underlying retrievers.
 
-**Scores:** TBD (run `bun run eval -- --strategy hybrid` after setup).
+**Scores:** MRR 28.4%, NDCG@10 17.2%. Marginal improvement over BM25 alone — the semantic retriever is too weak on this corpus to contribute much complementary signal.
+
+### 4. Metadata-Aware Hybrid (LLM query parsing)
+
+**What:** Use Claude Sonnet to parse natural language queries into structured filters (author, date range, opinion type) + a cleaned search query, then run hybrid RRF on the pre-filtered subset.
+
+**How it works:** Before retrieval, the query is sent to Claude Sonnet which extracts structured metadata (e.g., "Scalia dissents about federalism" → `{author: "Scalia", opinion_type: "dissent", search_query: "federalism"}`). Implicit dates are resolved ("Warren Court" → 1953-1969). Both BM25 and semantic retrievers are then run with SQL pre-filters applied, and results are fused with RRF.
+
+**Strengths:** Handles metadata-style queries that all previous strategies scored 0% on. Pre-filtering reduces noise — searching 500 Scalia dissents instead of 140k opinions. The LLM understands implicit references like court eras and justice nicknames.
+
+**Weaknesses:** Adds ~500ms-1s latency for the LLM API call. Costs ~$0.002 per query. Can misparse ambiguous queries. Requires an API key (not fully local).
+
+**Scores:** MRR 30.5%, NDCG@10 19.7%. Best overall scores yet. Metadata queries jumped from 0% to 16.7% MRR — `meta_01` ("Scalia dissents about federalism") went from MISS to R@10=0.70. All other categories held steady. Latency 3s due to LLM call overhead.
 
 ## Architecture
 

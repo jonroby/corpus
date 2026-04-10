@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.12"
-# dependencies = ["sentence-transformers", "sqlite-vec"]
+# dependencies = ["sentence-transformers", "sqlite-vec", "anthropic"]
 # ///
 """
 SCOTUS RAG benchmark runner.
@@ -159,10 +159,102 @@ def strategy_hybrid_rrf(conn: sqlite3.Connection, query: str, top_k: int) -> lis
     return fused[:top_k]
 
 
+def parse_query_with_llm(query: str) -> dict:
+    """Use Claude Sonnet to extract structured filters from a query."""
+    import anthropic
+
+    client = anthropic.Anthropic()
+    response = client.messages.create(
+        model="claude-sonnet-4-20250514",
+        max_tokens=200,
+        system="""You extract structured filters from natural language queries about Supreme Court opinions.
+
+Given a user query, extract:
+- author: Justice last name if mentioned. Null if not mentioned.
+- date_from: Start date in YYYY-MM-DD format. Null if not mentioned. Use implicit dates:
+  Warren Court: 1953-10-05 to 1969-06-23, Burger Court: 1969-06-23 to 1986-09-26,
+  Rehnquist Court: 1986-09-26 to 2005-09-29, Roberts Court: 2005-09-29 to 2026-12-31.
+- date_to: End date in YYYY-MM-DD. Null if not mentioned.
+- opinion_type: One of "majority", "dissent", "concurrence", "concurrence_in_part", or null.
+- search_query: The remaining content query with metadata signals removed.
+
+Respond with ONLY valid JSON, no markdown.""",
+        messages=[{"role": "user", "content": query}],
+    )
+    text = response.content[0].text if response.content else "{}"
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        return {"search_query": query}
+
+
+def strategy_hybrid_meta(conn: sqlite3.Connection, query: str, top_k: int) -> list[int]:
+    """Hybrid retrieval with LLM-based metadata extraction and pre-filtering."""
+    parsed = parse_query_with_llm(query)
+    search_q = parsed.get("search_query", query)
+    author = parsed.get("author")
+    opinion_type = parsed.get("opinion_type")
+    date_from = parsed.get("date_from")
+    date_to = parsed.get("date_to")
+
+    # Filtered BM25
+    fts_query = sanitize_fts_query(search_q)
+    bm25_sql = """
+        SELECT o.id AS opinion_id
+        FROM opinions_fts
+        JOIN opinions o ON o.id = opinions_fts.rowid
+        JOIN cases c ON c.id = o.case_id
+        WHERE opinions_fts MATCH ?
+    """
+    bm25_params: list = [fts_query]
+    if author:
+        bm25_sql += " AND o.author_str LIKE ?"
+        bm25_params.append(f"%{author}%")
+    if opinion_type:
+        bm25_sql += " AND o.type = ?"
+        bm25_params.append(opinion_type)
+    if date_from:
+        bm25_sql += " AND c.date_filed >= ?"
+        bm25_params.append(date_from)
+    if date_to:
+        bm25_sql += " AND c.date_filed <= ?"
+        bm25_params.append(date_to)
+    bm25_sql += " ORDER BY bm25(opinions_fts) LIMIT ?"
+    bm25_params.append(50)
+
+    bm25_ids = [r[0] for r in conn.execute(bm25_sql, bm25_params).fetchall()]
+
+    # Filtered semantic
+    semantic_ids = strategy_semantic(conn, search_q, 50)
+    if author or opinion_type or date_from or date_to:
+        filtered = []
+        for oid in semantic_ids:
+            row = conn.execute(
+                "SELECT o.author_str, o.type, c.date_filed FROM opinions o JOIN cases c ON c.id = o.case_id WHERE o.id = ?",
+                (oid,),
+            ).fetchone()
+            if not row:
+                continue
+            if author and author.lower() not in (row[0] or "").lower():
+                continue
+            if opinion_type and row[1] != opinion_type:
+                continue
+            if date_from and row[2] < date_from:
+                continue
+            if date_to and row[2] > date_to:
+                continue
+            filtered.append(oid)
+        semantic_ids = filtered
+
+    fused = fusion_rrf([bm25_ids, semantic_ids[:50]])
+    return fused[:top_k]
+
+
 STRATEGIES = {
     "bm25": strategy_bm25,
     "semantic": strategy_semantic,
     "hybrid": strategy_hybrid_rrf,
+    "hybrid_meta": strategy_hybrid_meta,
 }
 
 

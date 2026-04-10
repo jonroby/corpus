@@ -14,9 +14,11 @@
     "eval:bt": "source .env 2>/dev/null; uv run --script eval/bt_eval.py",
     "eval:bt:bm25": "source .env 2>/dev/null; uv run --script eval/bt_eval.py --strategy bm25",
     "eval:bt:semantic": "source .env 2>/dev/null; uv run --script eval/bt_eval.py --strategy semantic",
-    "eval:bt:hybrid": "source .env 2>/dev/null; uv run --script eval/bt_eval.py --strategy hybrid"
+    "eval:bt:hybrid": "source .env 2>/dev/null; uv run --script eval/bt_eval.py --strategy hybrid",
+    "eval:bt:hybrid_meta": "source .env 2>/dev/null; uv run --script eval/bt_eval.py --strategy hybrid_meta"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^0.87.0",
     "bun-plugin-tailwind": "^0.1.2",
     "react": "^19",
     "react-dom": "^19",

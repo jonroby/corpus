@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.12"
-# dependencies = ["braintrust", "sentence-transformers", "sqlite-vec"]
+# dependencies = ["braintrust", "sentence-transformers", "sqlite-vec", "anthropic"]
 # ///
 """
 SCOTUS Search evaluation using Braintrust.
@@ -105,10 +105,90 @@ def retrieve_hybrid(conn: sqlite3.Connection, query: str, top_k: int = 20) -> li
     return fused[:top_k]
 
 
+def parse_query_with_llm(query: str) -> dict:
+    import anthropic
+    client = anthropic.Anthropic()
+    response = client.messages.create(
+        model="claude-sonnet-4-20250514",
+        max_tokens=200,
+        system="""You extract structured filters from natural language queries about Supreme Court opinions.
+Extract: author (justice last name or null), date_from (YYYY-MM-DD or null), date_to (YYYY-MM-DD or null),
+opinion_type (majority/dissent/concurrence/concurrence_in_part or null), search_query (remaining content query).
+Use implicit dates: Warren Court 1953-1969, Burger Court 1969-1986, Rehnquist Court 1986-2005, Roberts Court 2005-present.
+Respond with ONLY valid JSON.""",
+        messages=[{"role": "user", "content": query}],
+    )
+    import json as _json
+    try:
+        return _json.loads(response.content[0].text)
+    except Exception:
+        return {"search_query": query}
+
+
+def retrieve_hybrid_meta(conn: sqlite3.Connection, query: str, top_k: int = 20) -> list[int]:
+    parsed = parse_query_with_llm(query)
+    search_q = parsed.get("search_query", query)
+    author = parsed.get("author")
+    opinion_type = parsed.get("opinion_type")
+    date_from = parsed.get("date_from")
+    date_to = parsed.get("date_to")
+
+    # Filtered BM25
+    fts_query = sanitize_fts_query(search_q)
+    bm25_sql = """
+        SELECT o.id FROM opinions_fts
+        JOIN opinions o ON o.id = opinions_fts.rowid
+        JOIN cases c ON c.id = o.case_id
+        WHERE opinions_fts MATCH ?
+    """
+    params: list = [fts_query]
+    if author:
+        bm25_sql += " AND o.author_str LIKE ?"
+        params.append(f"%{author}%")
+    if opinion_type:
+        bm25_sql += " AND o.type = ?"
+        params.append(opinion_type)
+    if date_from:
+        bm25_sql += " AND c.date_filed >= ?"
+        params.append(date_from)
+    if date_to:
+        bm25_sql += " AND c.date_filed <= ?"
+        params.append(date_to)
+    bm25_sql += " ORDER BY bm25(opinions_fts) LIMIT ?"
+    params.append(50)
+    bm25_ids = [r[0] for r in conn.execute(bm25_sql, params).fetchall()]
+
+    # Filtered semantic
+    semantic_ids = retrieve_semantic(conn, search_q, 50)
+    if author or opinion_type or date_from or date_to:
+        filtered = []
+        for oid in semantic_ids:
+            row = conn.execute(
+                "SELECT o.author_str, o.type, c.date_filed FROM opinions o JOIN cases c ON c.id = o.case_id WHERE o.id = ?",
+                (oid,),
+            ).fetchone()
+            if not row:
+                continue
+            if author and author.lower() not in (row[0] or "").lower():
+                continue
+            if opinion_type and row[1] != opinion_type:
+                continue
+            if date_from and row[2] < date_from:
+                continue
+            if date_to and row[2] > date_to:
+                continue
+            filtered.append(oid)
+        semantic_ids = filtered
+
+    fused = fusion_rrf([bm25_ids, semantic_ids[:50]])
+    return fused[:top_k]
+
+
 STRATEGIES = {
     "bm25": retrieve_bm25,
     "semantic": retrieve_semantic,
     "hybrid": retrieve_hybrid,
+    "hybrid_meta": retrieve_hybrid_meta,
 }
 
 
