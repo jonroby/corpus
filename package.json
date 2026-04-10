@@ -7,7 +7,9 @@
     "dev": "bun --hot src/index.ts",
     "start": "NODE_ENV=production bun src/index.ts",
     "build": "bun run build.ts",
-    "setup-fts": "bun ingest/setup_fts.ts"
+    "setup-fts": "bun ingest/setup_fts.ts",
+    "eval": "uv run --script eval/run_benchmark.py",
+    "eval:bt": "source .env 2>/dev/null; uv run --script eval/bt_eval.py"
   },
   "dependencies": {
     "bun-plugin-tailwind": "^0.1.2",
