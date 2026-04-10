@@ -1,12 +1,23 @@
 import { Database } from "bun:sqlite";
 import { serve } from "bun";
+import * as sqliteVec from "sqlite-vec";
 import index from "./index.html";
 
+// macOS ships a SQLite build that blocks extensions; use Homebrew's instead
+Database.setCustomSQLite("/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib");
+
 const DB_PATH = process.env.DB_PATH || "./db/scotus.db";
+const EMBED_URL = process.env.EMBED_URL || "http://127.0.0.1:7900/embed";
+
 const db = new Database(DB_PATH, { readonly: true });
+sqliteVec.load(db);
 db.run("PRAGMA journal_mode=WAL");
 
-const searchQuery = (where: string) => `
+// ---------------------------------------------------------------------------
+// BM25 search
+// ---------------------------------------------------------------------------
+
+const bm25SearchQuery = (where: string) => `
   SELECT
     o.id AS opinion_id,
     o.case_id,
@@ -28,7 +39,7 @@ const searchQuery = (where: string) => `
   LIMIT $limit OFFSET $offset
 `;
 
-const countQuery = (where: string) => `
+const bm25CountQuery = (where: string) => `
   SELECT COUNT(*) AS total
   FROM opinions_fts
   JOIN opinions o ON o.id = opinions_fts.rowid
@@ -36,6 +47,98 @@ const countQuery = (where: string) => `
   WHERE opinions_fts MATCH $query
   ${where}
 `;
+
+function sanitizeFtsQuery(raw: string): string {
+  const tokens = raw.trim().split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return '""';
+  return tokens.map(t => `"${t.replace(/"/g, '""')}"`).join(" ");
+}
+
+function searchBm25(q: string, limit: number, offset: number, where: string, bindings: Record<string, string>) {
+  const ftsQuery = sanitizeFtsQuery(q);
+  const allBindings = { $query: ftsQuery, $limit: limit, $offset: offset, ...bindings };
+  const results = db.query(bm25SearchQuery(where)).all(allBindings);
+  const countRow = db.query(bm25CountQuery(where)).get(allBindings) as { total: number };
+  return { results, total: countRow.total };
+}
+
+// ---------------------------------------------------------------------------
+// Semantic search
+// ---------------------------------------------------------------------------
+
+async function embedQuery(text: string): Promise<Float32Array> {
+  const res = await fetch(EMBED_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text }),
+  });
+  if (!res.ok) throw new Error(`Embed server error: ${res.status}`);
+  const data = await res.json() as { embedding: number[] };
+  return new Float32Array(data.embedding);
+}
+
+function searchSemantic(queryEmbedding: Float32Array, limit: number, offset: number, where: string, bindings: Record<string, string>) {
+  // Get more results than needed to allow for offset pagination and filtering
+  const fetchLimit = limit + offset + 50;
+
+  // KNN search returns chunk_id + distance; we need to join back to opinions and cases
+  const rows = db.query(`
+    SELECT
+      cv.chunk_id,
+      cv.distance,
+      ch.opinion_id,
+      ch.text AS chunk_text,
+      o.case_id,
+      o.type,
+      o.author_str,
+      o.per_curiam,
+      c.case_name,
+      c.date_filed,
+      c.citation_count,
+      c.citations
+    FROM chunks_vec cv
+    JOIN chunks ch ON ch.id = cv.chunk_id
+    JOIN opinions o ON o.id = ch.opinion_id
+    JOIN cases c ON c.id = o.case_id
+    WHERE cv.embedding MATCH ?1
+      AND cv.k = ?2
+      ${where.replace(/\$(\w+)/g, (_, name) => bindings[`$${name}`] ? `'${bindings[`$${name}`]}'` : `$${name}`)}
+    ORDER BY cv.distance
+  `).all(queryEmbedding, fetchLimit);
+
+  // Deduplicate by opinion_id (keep best-matching chunk per opinion)
+  const seen = new Set<number>();
+  const deduped: typeof rows = [];
+  for (const row of rows as any[]) {
+    if (!seen.has(row.opinion_id)) {
+      seen.add(row.opinion_id);
+      deduped.push(row);
+    }
+  }
+
+  // Apply offset/limit after dedup
+  const paged = deduped.slice(offset, offset + limit);
+
+  const results = paged.map((r: any) => ({
+    opinion_id: r.opinion_id,
+    case_id: r.case_id,
+    type: r.type,
+    author_str: r.author_str,
+    per_curiam: r.per_curiam,
+    case_name: r.case_name,
+    date_filed: r.date_filed,
+    citation_count: r.citation_count,
+    citations: r.citations,
+    snippet: r.chunk_text?.slice(0, 300) || "",
+    rank: r.distance,
+  }));
+
+  return { results, total: deduped.length };
+}
+
+// ---------------------------------------------------------------------------
+// Filters (shared)
+// ---------------------------------------------------------------------------
 
 function buildFilters(params: URLSearchParams) {
   const clauses: string[] = [];
@@ -68,38 +171,41 @@ function buildFilters(params: URLSearchParams) {
   return { where: clauses.join(" "), bindings };
 }
 
-function sanitizeFtsQuery(raw: string): string {
-  const tokens = raw.trim().split(/\s+/).filter(Boolean);
-  if (tokens.length === 0) return '""';
-  return tokens.map(t => `"${t.replace(/"/g, '""')}"`).join(" ");
-}
+// ---------------------------------------------------------------------------
+// Server
+// ---------------------------------------------------------------------------
 
 const server = serve({
   routes: {
     "/*": index,
 
     "/api/search": {
-      GET: (req) => {
+      GET: async (req) => {
         const url = new URL(req.url);
         const q = url.searchParams.get("q")?.trim();
         if (!q) return Response.json({ error: "Missing query parameter 'q'" }, { status: 400 });
 
+        const strategy = url.searchParams.get("strategy") || "bm25";
         const limit = Math.min(parseInt(url.searchParams.get("limit") || "20"), 100);
         const offset = parseInt(url.searchParams.get("offset") || "0");
         const { where, bindings } = buildFilters(url.searchParams);
-        const ftsQuery = sanitizeFtsQuery(q);
 
-        const allBindings = { $query: ftsQuery, $limit: limit, $offset: offset, ...bindings };
+        if (strategy === "semantic") {
+          try {
+            const queryEmbedding = await embedQuery(q);
+            const { results, total } = searchSemantic(queryEmbedding, limit, offset, where, bindings);
+            return Response.json({ results, total, limit, offset, strategy });
+          } catch (e) {
+            return Response.json(
+              { error: "Semantic search unavailable. Is the embed server running? (uv run --script ingest/embed_server.py)" },
+              { status: 503 },
+            );
+          }
+        }
 
-        const results = db.query(searchQuery(where)).all(allBindings);
-        const countRow = db.query(countQuery(where)).get(allBindings) as { total: number };
-
-        return Response.json({
-          results,
-          total: countRow.total,
-          limit,
-          offset,
-        });
+        // Default: BM25
+        const { results, total } = searchBm25(q, limit, offset, where, bindings);
+        return Response.json({ results, total, limit, offset, strategy: "bm25" });
       },
     },
 

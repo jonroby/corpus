@@ -8,6 +8,8 @@
     "start": "NODE_ENV=production bun src/index.ts",
     "build": "bun run build.ts",
     "setup-fts": "bun ingest/setup_fts.ts",
+    "setup-vec": "bun ingest/setup_vec.ts",
+    "embed-server": "uv run --script ingest/embed_server.py",
     "eval": "uv run --script eval/run_benchmark.py",
     "eval:bt": "source .env 2>/dev/null; uv run --script eval/bt_eval.py"
   },
@@ -15,6 +17,7 @@
     "bun-plugin-tailwind": "^0.1.2",
     "react": "^19",
     "react-dom": "^19",
+    "sqlite-vec": "^0.1.9",
     "tailwindcss": "^4.1.11"
   },
   "devDependencies": {

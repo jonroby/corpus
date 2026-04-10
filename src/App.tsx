@@ -19,7 +19,11 @@ interface SearchResponse {
   total: number;
   limit: number;
   offset: number;
+  strategy?: string;
 }
+
+const STRATEGIES = ["bm25", "semantic"] as const;
+type Strategy = typeof STRATEGIES[number];
 
 interface Opinion {
   id: number;
@@ -293,6 +297,7 @@ export function App() {
   const [dateFrom, setDateFrom] = useState(params.get("date_from") || "");
   const [dateTo, setDateTo] = useState(params.get("date_to") || "");
   const [offset, setOffset] = useState(parseInt(params.get("offset") || "0"));
+  const [strategy, setStrategy] = useState<Strategy>((params.get("strategy") as Strategy) || "bm25");
 
   const [results, setResults] = useState<SearchResponse | null>(null);
   const [loading, setLoading] = useState(false);
@@ -319,6 +324,7 @@ export function App() {
       setDateFrom(p.get("date_from") || "");
       setDateTo(p.get("date_to") || "");
       setOffset(parseInt(p.get("offset") || "0"));
+      setStrategy((p.get("strategy") as Strategy) || "bm25");
       setCaseId(p.get("case") ? parseInt(p.get("case")!) : null);
     };
     window.addEventListener("popstate", handler);
@@ -326,12 +332,12 @@ export function App() {
   }, []);
 
   const doSearch = useCallback(
-    (q: string, a: string, t: string, df: string, dt: string, off: number) => {
+    (q: string, strat: Strategy, a: string, t: string, df: string, dt: string, off: number) => {
       if (!q.trim()) return;
       setLoading(true);
       setError("");
 
-      const sp = new URLSearchParams({ q, limit: String(PAGE_SIZE), offset: String(off) });
+      const sp = new URLSearchParams({ q, strategy: strat, limit: String(PAGE_SIZE), offset: String(off) });
       if (a) sp.set("author", a);
       if (t) sp.set("type", t);
       if (df) sp.set("date_from", df);
@@ -346,16 +352,23 @@ export function App() {
   );
 
   useEffect(() => {
-    if (query && !caseId) doSearch(query, author, type, dateFrom, dateTo, offset);
-  }, [query, author, type, dateFrom, dateTo, offset, caseId, doSearch]);
+    if (query && !caseId) doSearch(query, strategy, author, type, dateFrom, dateTo, offset);
+  }, [query, strategy, author, type, dateFrom, dateTo, offset, caseId, doSearch]);
 
   function handleSearch(q: string) {
     const newOffset = 0;
     setQuery(q);
     setOffset(newOffset);
     setCaseId(null);
-    setParams({ q, author, type, date_from: dateFrom, date_to: dateTo, offset: null, case: null });
-    doSearch(q, author, type, dateFrom, dateTo, newOffset);
+    setParams({ q, strategy, author, type, date_from: dateFrom, date_to: dateTo, offset: null, case: null });
+    doSearch(q, strategy, author, type, dateFrom, dateTo, newOffset);
+  }
+
+  function handleStrategyChange(s: Strategy) {
+    setStrategy(s);
+    setOffset(0);
+    setParams({ strategy: s, offset: null });
+    if (query) doSearch(query, s, author, type, dateFrom, dateTo, 0);
   }
 
   function handleFilter(key: string, val: string) {
@@ -370,13 +383,13 @@ export function App() {
     setParams(updates);
 
     const newVals = { author, type, date_from: dateFrom, date_to: dateTo, [key]: val };
-    if (query) doSearch(query, newVals.author, newVals.type, newVals.date_from, newVals.date_to, newOffset);
+    if (query) doSearch(query, strategy, newVals.author, newVals.type, newVals.date_from, newVals.date_to, newOffset);
   }
 
   function handlePage(newOffset: number) {
     setOffset(newOffset);
     setParams({ offset: newOffset > 0 ? String(newOffset) : null });
-    doSearch(query, author, type, dateFrom, dateTo, newOffset);
+    doSearch(query, strategy, author, type, dateFrom, dateTo, newOffset);
     window.scrollTo(0, 0);
   }
 
@@ -407,6 +420,22 @@ export function App() {
       </header>
 
       <SearchBar initial={query} onSearch={handleSearch} />
+
+      <div className="mt-3 flex gap-1">
+        {STRATEGIES.map((s) => (
+          <button
+            key={s}
+            onClick={() => handleStrategyChange(s)}
+            className={`px-3 py-1 text-sm rounded-md cursor-pointer ${
+              strategy === s
+                ? "bg-stone-800 text-white"
+                : "bg-stone-200 text-stone-600 hover:bg-stone-300"
+            }`}
+          >
+            {s === "bm25" ? "BM25 (keyword)" : "Semantic (vector)"}
+          </button>
+        ))}
+      </div>
 
       {(query || results) && (
         <div className="mt-8 flex gap-8">

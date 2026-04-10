@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.12"
-# dependencies = []
+# dependencies = ["sentence-transformers", "sqlite-vec"]
 # ///
 """
 SCOTUS RAG benchmark runner.
@@ -103,8 +103,46 @@ def strategy_bm25(conn: sqlite3.Connection, query: str, top_k: int) -> list[int]
     return [r[0] for r in rows]
 
 
+def strategy_semantic(conn: sqlite3.Connection, query: str, top_k: int) -> list[int]:
+    """Semantic retrieval via sqlite-vec + sentence-transformers."""
+    from sentence_transformers import SentenceTransformer
+    import struct
+
+    if not hasattr(strategy_semantic, "_model"):
+        strategy_semantic._model = SentenceTransformer("BAAI/bge-small-en-v1.5")
+
+    embedding = strategy_semantic._model.encode(query, normalize_embeddings=True)
+    blob = struct.pack(f"<{len(embedding)}f", *embedding.tolist())
+
+    rows = conn.execute(
+        """
+        SELECT
+            ch.opinion_id
+        FROM chunks_vec cv
+        JOIN chunks ch ON ch.id = cv.chunk_id
+        WHERE cv.embedding MATCH ?
+          AND cv.k = ?
+        ORDER BY cv.distance
+        """,
+        (blob, top_k * 3),
+    ).fetchall()
+
+    # Deduplicate by opinion_id, preserving rank order
+    seen = set()
+    opinion_ids = []
+    for (oid,) in rows:
+        if oid not in seen:
+            seen.add(oid)
+            opinion_ids.append(oid)
+        if len(opinion_ids) >= top_k:
+            break
+
+    return opinion_ids
+
+
 STRATEGIES = {
     "bm25": strategy_bm25,
+    "semantic": strategy_semantic,
 }
 
 
@@ -148,6 +186,10 @@ def run_benchmark(
 ) -> str:
     conn = sqlite3.connect(str(db_path))
     conn.execute("PRAGMA journal_mode=WAL")
+    conn.enable_load_extension(True)
+    import sqlite_vec
+    sqlite_vec.load(conn)
+    conn.enable_load_extension(False)
     ensure_tables(conn)
 
     queries = load_queries(EVAL_DIR / "queries.json")

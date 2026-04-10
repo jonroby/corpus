@@ -18,11 +18,22 @@ cp ingest/scotus.db db/scotus.db
 
 # Build the FTS5 full-text search index
 bun run setup-fts
+
+# Chunk and embed opinions for semantic search (~20 min on CPU)
+uv run --script ingest/chunk_opinions.py
+uv run --script ingest/embed_chunks.py
+
+# Build the sqlite-vec vector index
+bun run setup-vec
 ```
 
 ## Development
 
 ```bash
+# Start the embedding server (needed for semantic search)
+bun run embed-server
+
+# In another terminal, start the dev server
 bun dev
 ```
 
@@ -43,7 +54,8 @@ There are two eval runners — a local CLI and a Braintrust integration. Both us
 Runs retrieval benchmarks and stores results in SQLite tables (`benchmark_runs`, `benchmark_summary`). Prints a comparison table against previous runs.
 
 ```bash
-bun run eval
+bun run eval                          # BM25 only
+bun run eval -- --strategy semantic   # semantic only
 ```
 
 ### Braintrust eval
@@ -54,7 +66,8 @@ Tracks experiments in [Braintrust](https://braintrust.dev) with a web UI for com
 # Add your API key to .env (use export so `source` works)
 echo 'export BRAINTRUST_API_KEY=sk-your-key' > .env
 
-bun run eval:bt
+bun run eval:bt                                        # BM25
+bun run eval:bt -- --strategy semantic                 # semantic
 ```
 
 ### Metrics
@@ -82,16 +95,28 @@ The 23 test queries span 6 categories: `exact_term`, `conceptual`, `metadata`, `
 
 **Baseline scores:** MRR 27.7%, NDCG@10 18.7% across 23 test queries.
 
+### 2. Naive Semantic Search (vector)
+
+**What:** Chunk opinions into ~500-token passages, embed with `BAAI/bge-small-en-v1.5` (384-dim), search by cosine similarity via `sqlite-vec`.
+
+**How it works:** Each merits opinion is split into overlapping chunks (~500 tokens, ~50 token overlap, paragraph-aware). Each chunk is embedded into a 384-dimensional vector using a sentence-transformer model. At query time, the query is embedded with the same model and the nearest chunks are found by cosine distance. Results are deduplicated by opinion to return unique cases.
+
+**Strengths:** Understands semantic similarity — "government taking private property" matches opinions about "eminent domain" even without shared keywords. Good for conceptual and paraphrased queries.
+
+**Weaknesses:** Slower than BM25 (requires embedding server). Struggles with exact legal terms where BM25 excels. Sensitive to chunk boundaries — relevant information split across chunks may be missed. Returns plausible-looking but wrong results more often than BM25.
+
+**Scores:** TBD (run `bun run eval -- --strategy semantic` after embedding).
+
 ## Architecture
 
 - `src/index.ts` — Bun.serve API with search, case detail, and authors endpoints
 - `src/App.tsx` — React frontend with Tailwind CSS
 - `db/` — SQLite database directory (gitignored)
-- `ingest/` — Data pipeline: Python scripts to download/build the COLD dataset, plus `setup_fts.ts` to create the FTS5 search index
+- `ingest/` — Data pipeline: COLD dataset download, FTS5 index, chunking, embedding, sqlite-vec index
 - `eval/` — Retrieval benchmarks: query set, metrics, local runner, Braintrust integration
 
 ## API
 
-- `GET /api/search?q=term&author=&type=&date_from=&date_to=&limit=20&offset=0` — BM25-ranked full-text search with snippet highlights
+- `GET /api/search?q=term&strategy=bm25|semantic&author=&type=&date_from=&date_to=&limit=20&offset=0` — search with strategy selection, filters, and pagination
 - `GET /api/case/:id` — Full case metadata and opinion text
 - `GET /api/authors` — Distinct authors with opinion counts
