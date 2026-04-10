@@ -87,9 +87,28 @@ def retrieve_semantic(conn: sqlite3.Connection, query: str, top_k: int = 20) -> 
     return opinion_ids
 
 
+RRF_K = 60
+
+
+def fusion_rrf(lists: list[list[int]]) -> list[int]:
+    scores: dict[int, float] = {}
+    for ranked in lists:
+        for rank, oid in enumerate(ranked):
+            scores[oid] = scores.get(oid, 0) + 1 / (RRF_K + rank + 1)
+    return [oid for oid, _ in sorted(scores.items(), key=lambda x: -x[1])]
+
+
+def retrieve_hybrid(conn: sqlite3.Connection, query: str, top_k: int = 20) -> list[int]:
+    bm25_ids = retrieve_bm25(conn, query, 50)
+    semantic_ids = retrieve_semantic(conn, query, 50)
+    fused = fusion_rrf([bm25_ids, semantic_ids])
+    return fused[:top_k]
+
+
 STRATEGIES = {
     "bm25": retrieve_bm25,
     "semantic": retrieve_semantic,
+    "hybrid": retrieve_hybrid,
 }
 
 

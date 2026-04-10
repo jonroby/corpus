@@ -105,7 +105,19 @@ The 23 test queries span 6 categories: `exact_term`, `conceptual`, `metadata`, `
 
 **Weaknesses:** Slower than BM25 (requires embedding server). Struggles with exact legal terms where BM25 excels. Sensitive to chunk boundaries — relevant information split across chunks may be missed. Returns plausible-looking but wrong results more often than BM25.
 
-**Scores:** TBD (run `bun run eval -- --strategy semantic` after embedding).
+**Scores:** MRR 19.1%, NDCG@10 10.9% across 23 test queries. Worse than BM25 overall — confirms that naive semantic search is not a strict upgrade.
+
+### 3. Hybrid Search with Reciprocal Rank Fusion (RRF)
+
+**What:** Run BM25 and semantic search in parallel, combine results using RRF.
+
+**How it works:** Both retrievers return their top 50 results independently. RRF assigns each result a score based on its rank in each list: `score(doc) = sum(1 / (k + rank))` where k=60 (standard constant). Documents that appear in both lists get boosted; documents that rank highly in either list are preserved. The fused list is sorted by combined RRF score.
+
+**Strengths:** Captures both BM25's precision on exact terms and semantic's recall on concepts. Parameter-free (no weight tuning needed). Robust — even if one retriever returns garbage for a query, the other retriever's good results still surface.
+
+**Weaknesses:** Slower than either individual strategy (runs both). Still can't handle metadata queries. Quality is bounded by the quality of the two underlying retrievers.
+
+**Scores:** TBD (run `bun run eval -- --strategy hybrid` after setup).
 
 ## Architecture
 

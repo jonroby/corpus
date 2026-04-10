@@ -137,6 +137,104 @@ function searchSemantic(queryEmbedding: Float32Array, limit: number, offset: num
 }
 
 // ---------------------------------------------------------------------------
+// Hybrid RRF search
+// ---------------------------------------------------------------------------
+
+const RRF_K = 60; // standard RRF constant
+
+function getBm25Ranked(q: string, topN: number): number[] {
+  const ftsQuery = sanitizeFtsQuery(q);
+  const rows = db.query(`
+    SELECT o.id AS opinion_id
+    FROM opinions_fts
+    JOIN opinions o ON o.id = opinions_fts.rowid
+    WHERE opinions_fts MATCH ?
+    ORDER BY bm25(opinions_fts)
+    LIMIT ?
+  `).all(ftsQuery, topN) as { opinion_id: number }[];
+  return rows.map(r => r.opinion_id);
+}
+
+function getSemanticRanked(queryEmbedding: Float32Array, topN: number): number[] {
+  const rows = db.query(`
+    SELECT ch.opinion_id
+    FROM chunks_vec cv
+    JOIN chunks ch ON ch.id = cv.chunk_id
+    WHERE cv.embedding MATCH ?1
+      AND cv.k = ?2
+    ORDER BY cv.distance
+  `).all(queryEmbedding, topN * 3) as { opinion_id: number }[];
+
+  // Deduplicate by opinion_id
+  const seen = new Set<number>();
+  const ids: number[] = [];
+  for (const r of rows) {
+    if (!seen.has(r.opinion_id)) {
+      seen.add(r.opinion_id);
+      ids.push(r.opinion_id);
+    }
+    if (ids.length >= topN) break;
+  }
+  return ids;
+}
+
+function fusionRRF(lists: number[][]): number[] {
+  const scores = new Map<number, number>();
+
+  for (const list of lists) {
+    for (let rank = 0; rank < list.length; rank++) {
+      const id = list[rank]!;
+      scores.set(id, (scores.get(id) || 0) + 1 / (RRF_K + rank + 1));
+    }
+  }
+
+  return [...scores.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .map(([id]) => id);
+}
+
+async function searchHybrid(q: string, queryEmbedding: Float32Array, limit: number, offset: number) {
+  const bm25Ids = getBm25Ranked(q, 50);
+  const semanticIds = getSemanticRanked(queryEmbedding, 50);
+  const fused = fusionRRF([bm25Ids, semanticIds]);
+
+  const paged = fused.slice(offset, offset + limit);
+
+  // Fetch metadata for the paged results
+  const results = paged.map(opinionId => {
+    const row = db.query(`
+      SELECT o.id AS opinion_id, o.case_id, o.type, o.author_str, o.per_curiam,
+             c.case_name, c.date_filed, c.citation_count, c.citations
+      FROM opinions o
+      JOIN cases c ON c.id = o.case_id
+      WHERE o.id = ?
+    `).get(opinionId) as any;
+
+    if (!row) return null;
+
+    // Get a snippet from FTS if available, otherwise from chunks
+    let snippet = "";
+    const ftsQuery = sanitizeFtsQuery(q);
+    const ftsSnippet = db.query(`
+      SELECT snippet(opinions_fts, 0, '<mark>', '</mark>', '…', 40) AS s
+      FROM opinions_fts
+      WHERE opinions_fts.rowid = ? AND opinions_fts MATCH ?
+    `).get(opinionId, ftsQuery) as { s: string } | null;
+
+    if (ftsSnippet) {
+      snippet = ftsSnippet.s;
+    } else {
+      const chunk = db.query("SELECT text FROM chunks WHERE opinion_id = ? LIMIT 1").get(opinionId) as { text: string } | null;
+      snippet = chunk?.text?.slice(0, 300) || "";
+    }
+
+    return { ...row, snippet, rank: 0 };
+  }).filter(Boolean);
+
+  return { results, total: fused.length };
+}
+
+// ---------------------------------------------------------------------------
 // Filters (shared)
 // ---------------------------------------------------------------------------
 
@@ -190,14 +288,20 @@ const server = serve({
         const offset = parseInt(url.searchParams.get("offset") || "0");
         const { where, bindings } = buildFilters(url.searchParams);
 
-        if (strategy === "semantic") {
+        if (strategy === "semantic" || strategy === "hybrid") {
           try {
             const queryEmbedding = await embedQuery(q);
+
+            if (strategy === "hybrid") {
+              const { results, total } = await searchHybrid(q, queryEmbedding, limit, offset);
+              return Response.json({ results, total, limit, offset, strategy });
+            }
+
             const { results, total } = searchSemantic(queryEmbedding, limit, offset, where, bindings);
             return Response.json({ results, total, limit, offset, strategy });
           } catch (e) {
             return Response.json(
-              { error: "Semantic search unavailable. Is the embed server running? (uv run --script ingest/embed_server.py)" },
+              { error: "Semantic/hybrid search unavailable. Is the embed server running? (bun run embed-server)" },
               { status: 503 },
             );
           }
