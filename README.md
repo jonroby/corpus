@@ -68,6 +68,20 @@ Both runners compute per-query and aggregate:
 
 The 23 test queries span 6 categories: `exact_term`, `conceptual`, `metadata`, `compound`, `needle`, `ambiguous`. This lets you see where a retrieval strategy excels or struggles.
 
+## Retrieval Strategies
+
+### 1. BM25 via FTS5 (baseline)
+
+**What:** Keyword search using SQLite's built-in FTS5 extension with porter stemming.
+
+**How it works:** FTS5 builds an inverted index over `opinion_text`. At query time, each search term is matched against the index and results are ranked by BM25 — a TF-IDF variant that scores documents higher when they contain rare query terms frequently, penalizing very long documents. Porter stemming normalizes words to their root form (e.g., "protecting" matches "protection").
+
+**Strengths:** Fast (<100ms), zero dependencies, great for exact legal terms like "qualified immunity" or "Chevron deference." Needle-in-haystack queries (finding a specific case by name) work well.
+
+**Weaknesses:** Fails on conceptual queries where the user's words don't appear in the opinion text. "When can government take private property" won't match opinions that say "eminent domain" or "just compensation." Also struggles with metadata-style queries ("Scalia dissents about federalism") since it only searches opinion text, not author or opinion type.
+
+**Baseline scores:** MRR 27.7%, NDCG@10 18.7% across 23 test queries.
+
 ## Architecture
 
 - `src/index.ts` — Bun.serve API with search, case detail, and authors endpoints

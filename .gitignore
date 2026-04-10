@@ -38,6 +38,7 @@ __pycache__/
 .venv/
 
 # SQLite databases
+db/
 *.db
 *.db-wal
 *.db-shm
