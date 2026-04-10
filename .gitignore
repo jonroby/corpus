@@ -32,3 +32,13 @@ report.[0-9]_.[0-9]_.[0-9]_.[0-9]_.json
 
 # Finder (MacOS) folder config
 .DS_Store
+
+PLAN.md
+__pycache__/
+.venv/
+
+# SQLite databases
+*.db
+*.db-wal
+*.db-shm
+*.db-journal

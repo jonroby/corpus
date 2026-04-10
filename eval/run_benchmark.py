@@ -1,0 +1,331 @@
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
+"""
+SCOTUS RAG benchmark runner.
+
+Loads test queries from eval/queries.json, runs each through every registered
+retrieval strategy, stores per-query results in benchmark_runs and aggregate
+metrics in benchmark_summary, then prints a comparison table.
+
+Usage:
+    uv run eval/run_benchmark.py [--db db/scotus.db] [--strategy bm25] [--top-k 20]
+"""
+
+import argparse
+import json
+import os
+import sqlite3
+import subprocess
+import time
+import uuid
+from pathlib import Path
+
+from metrics import compute_all_metrics, aggregate_metrics, aggregate_by_category
+
+EVAL_DIR = Path(__file__).parent
+PROJECT_DIR = EVAL_DIR.parent
+DEFAULT_DB = PROJECT_DIR / "db" / "scotus.db"
+
+
+# ---------------------------------------------------------------------------
+# Database setup
+# ---------------------------------------------------------------------------
+
+def ensure_tables(conn: sqlite3.Connection):
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS benchmark_runs (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            run_id      TEXT NOT NULL,
+            strategy    TEXT NOT NULL,
+            query_id    TEXT NOT NULL,
+            query_text  TEXT NOT NULL,
+            category    TEXT NOT NULL,
+            retrieved_ids TEXT NOT NULL,   -- JSON array of opinion IDs
+            latency_ms  REAL NOT NULL,
+            recall_at_5  REAL,
+            recall_at_10 REAL,
+            recall_at_20 REAL,
+            mrr          REAL,
+            ndcg_at_10   REAL,
+            timestamp   TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        CREATE TABLE IF NOT EXISTS benchmark_summary (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            run_id      TEXT NOT NULL,
+            strategy    TEXT NOT NULL,
+            category    TEXT,             -- NULL = overall aggregate
+            num_queries INTEGER NOT NULL,
+            recall_at_5  REAL,
+            recall_at_10 REAL,
+            recall_at_20 REAL,
+            mrr          REAL,
+            ndcg_at_10   REAL,
+            avg_latency_ms REAL,
+            p95_latency_ms REAL,
+            git_sha     TEXT,
+            query_set_version INTEGER,
+            timestamp   TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_benchmark_runs_run_id ON benchmark_runs(run_id);
+        CREATE INDEX IF NOT EXISTS idx_benchmark_summary_strategy ON benchmark_summary(strategy);
+    """)
+
+
+# ---------------------------------------------------------------------------
+# Retrieval strategies
+# ---------------------------------------------------------------------------
+
+def sanitize_fts_query(raw: str) -> str:
+    """Wrap each token in double quotes to prevent FTS5 syntax errors."""
+    tokens = raw.strip().split()
+    if not tokens:
+        return '""'
+    return " ".join(f'"{t}"' for t in tokens)
+
+
+def strategy_bm25(conn: sqlite3.Connection, query: str, top_k: int) -> list[int]:
+    """BM25 retrieval via FTS5."""
+    fts_query = sanitize_fts_query(query)
+    rows = conn.execute(
+        """
+        SELECT opinions_fts.rowid AS opinion_id
+        FROM opinions_fts
+        WHERE opinions_fts MATCH ?
+        ORDER BY bm25(opinions_fts)
+        LIMIT ?
+        """,
+        (fts_query, top_k),
+    ).fetchall()
+    return [r[0] for r in rows]
+
+
+STRATEGIES = {
+    "bm25": strategy_bm25,
+}
+
+
+# ---------------------------------------------------------------------------
+# Runner
+# ---------------------------------------------------------------------------
+
+def load_queries(path: Path) -> list[dict]:
+    with open(path) as f:
+        data = json.load(f)
+    return data["queries"]
+
+
+def get_git_sha() -> str | None:
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"],
+            capture_output=True, text=True, cwd=PROJECT_DIR,
+        )
+        return result.stdout.strip() or None
+    except Exception:
+        return None
+
+
+def percentile(values: list[float], p: float) -> float:
+    if not values:
+        return 0.0
+    sorted_v = sorted(values)
+    k = (len(sorted_v) - 1) * (p / 100.0)
+    f = int(k)
+    c = f + 1
+    if c >= len(sorted_v):
+        return sorted_v[-1]
+    return sorted_v[f] + (k - f) * (sorted_v[c] - sorted_v[f])
+
+
+def run_benchmark(
+    db_path: Path,
+    strategy_names: list[str],
+    top_k: int,
+) -> str:
+    conn = sqlite3.connect(str(db_path))
+    conn.execute("PRAGMA journal_mode=WAL")
+    ensure_tables(conn)
+
+    queries = load_queries(EVAL_DIR / "queries.json")
+    run_id = uuid.uuid4().hex[:12]
+    git_sha = get_git_sha()
+    query_set_version = 1
+
+    print(f"\n{'='*70}")
+    print(f"  Benchmark run: {run_id}")
+    print(f"  Git SHA: {git_sha or 'unknown'}")
+    print(f"  Queries: {len(queries)}  |  Top-K: {top_k}")
+    print(f"{'='*70}\n")
+
+    for strategy_name in strategy_names:
+        strategy_fn = STRATEGIES[strategy_name]
+        print(f"Strategy: {strategy_name}")
+        print(f"{'-'*60}")
+
+        per_query_metrics: list[dict[str, float]] = []
+        category_results: list[tuple[str, dict[str, float]]] = []
+        latencies: list[float] = []
+
+        for q in queries:
+            t0 = time.perf_counter()
+            retrieved = strategy_fn(conn, q["query"], top_k)
+            latency_ms = (time.perf_counter() - t0) * 1000.0
+
+            ideal = q["ideal_opinion_ids"]
+            metrics = compute_all_metrics(retrieved, ideal)
+
+            # Store per-query result
+            conn.execute(
+                """
+                INSERT INTO benchmark_runs
+                    (run_id, strategy, query_id, query_text, category,
+                     retrieved_ids, latency_ms,
+                     recall_at_5, recall_at_10, recall_at_20, mrr, ndcg_at_10)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    run_id, strategy_name, q["id"], q["query"], q["category"],
+                    json.dumps(retrieved), latency_ms,
+                    metrics["recall_at_5"], metrics["recall_at_10"],
+                    metrics["recall_at_20"], metrics["mrr"], metrics["ndcg_at_10"],
+                ),
+            )
+
+            per_query_metrics.append(metrics)
+            category_results.append((q["category"], metrics))
+            latencies.append(latency_ms)
+
+            status = "HIT" if metrics["mrr"] > 0 else "MISS"
+            print(f"  [{status}] {q['id']:20s}  R@10={metrics['recall_at_10']:.2f}  "
+                  f"MRR={metrics['mrr']:.3f}  lat={latency_ms:.0f}ms")
+
+        # Aggregate: overall
+        overall = aggregate_metrics(per_query_metrics)
+        avg_lat = sum(latencies) / len(latencies) if latencies else 0.0
+        p95_lat = percentile(latencies, 95)
+
+        conn.execute(
+            """
+            INSERT INTO benchmark_summary
+                (run_id, strategy, category, num_queries,
+                 recall_at_5, recall_at_10, recall_at_20, mrr, ndcg_at_10,
+                 avg_latency_ms, p95_latency_ms, git_sha, query_set_version)
+            VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                run_id, strategy_name, len(queries),
+                overall["recall_at_5"], overall["recall_at_10"],
+                overall["recall_at_20"], overall["mrr"], overall["ndcg_at_10"],
+                avg_lat, p95_lat, git_sha, query_set_version,
+            ),
+        )
+
+        # Aggregate: per category
+        by_cat = aggregate_by_category(category_results)
+        cat_latencies: dict[str, list[float]] = {}
+        for q, lat in zip(queries, latencies):
+            cat_latencies.setdefault(q["category"], []).append(lat)
+
+        for cat, cat_metrics in sorted(by_cat.items()):
+            cat_lats = cat_latencies.get(cat, [])
+            conn.execute(
+                """
+                INSERT INTO benchmark_summary
+                    (run_id, strategy, category, num_queries,
+                     recall_at_5, recall_at_10, recall_at_20, mrr, ndcg_at_10,
+                     avg_latency_ms, p95_latency_ms, git_sha, query_set_version)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    run_id, strategy_name, cat, len(cat_lats),
+                    cat_metrics["recall_at_5"], cat_metrics["recall_at_10"],
+                    cat_metrics["recall_at_20"], cat_metrics["mrr"],
+                    cat_metrics["ndcg_at_10"],
+                    sum(cat_lats) / len(cat_lats) if cat_lats else 0.0,
+                    percentile(cat_lats, 95),
+                    git_sha, query_set_version,
+                ),
+            )
+
+        conn.commit()
+
+        # Print summary
+        print(f"\n  {'OVERALL':20s}  R@5={overall['recall_at_5']:.3f}  "
+              f"R@10={overall['recall_at_10']:.3f}  R@20={overall['recall_at_20']:.3f}  "
+              f"MRR={overall['mrr']:.3f}  NDCG@10={overall['ndcg_at_10']:.3f}  "
+              f"lat_avg={avg_lat:.0f}ms  lat_p95={p95_lat:.0f}ms")
+        for cat in sorted(by_cat):
+            m = by_cat[cat]
+            print(f"  {cat:20s}  R@5={m['recall_at_5']:.3f}  "
+                  f"R@10={m['recall_at_10']:.3f}  R@20={m['recall_at_20']:.3f}  "
+                  f"MRR={m['mrr']:.3f}  NDCG@10={m['ndcg_at_10']:.3f}")
+        print()
+
+    # Compare to previous runs
+    print_comparison(conn, strategy_names)
+
+    conn.close()
+    return run_id
+
+
+def print_comparison(conn: sqlite3.Connection, strategies: list[str]):
+    """Print last 5 runs for each strategy for quick comparison."""
+    print(f"\n{'='*70}")
+    print("  Historical comparison (last 5 runs, overall)")
+    print(f"{'='*70}")
+
+    for strategy in strategies:
+        rows = conn.execute(
+            """
+            SELECT run_id, timestamp, recall_at_5, recall_at_10, recall_at_20,
+                   mrr, ndcg_at_10, avg_latency_ms, num_queries
+            FROM benchmark_summary
+            WHERE strategy = ? AND category IS NULL
+            ORDER BY timestamp DESC
+            LIMIT 5
+            """,
+            (strategy,),
+        ).fetchall()
+
+        if not rows:
+            continue
+
+        print(f"\n  Strategy: {strategy}")
+        print(f"  {'run_id':>12s}  {'timestamp':>19s}  {'R@5':>5s}  {'R@10':>5s}  "
+              f"{'R@20':>5s}  {'MRR':>5s}  {'NDCG':>5s}  {'lat':>6s}  {'n':>3s}")
+        print(f"  {'-'*80}")
+        for r in rows:
+            print(f"  {r[0]:>12s}  {r[1]:>19s}  {r[2]:.3f}  {r[3]:.3f}  "
+                  f"{r[4]:.3f}  {r[5]:.3f}  {r[6]:.3f}  {r[7]:5.0f}ms  {r[8]:>3d}")
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+
+def main():
+    parser = argparse.ArgumentParser(description="Run SCOTUS RAG benchmark")
+    parser.add_argument("--db", type=Path, default=DEFAULT_DB, help="Path to scotus.db")
+    parser.add_argument("--strategy", type=str, default=None,
+                        help="Comma-separated strategy names (default: all)")
+    parser.add_argument("--top-k", type=int, default=20, help="Number of results to retrieve")
+    args = parser.parse_args()
+
+    if args.strategy:
+        names = [s.strip() for s in args.strategy.split(",")]
+    else:
+        names = list(STRATEGIES.keys())
+
+    for name in names:
+        if name not in STRATEGIES:
+            parser.error(f"Unknown strategy: {name}. Available: {list(STRATEGIES.keys())}")
+
+    run_benchmark(args.db, names, args.top_k)
+
+
+if __name__ == "__main__":
+    main()

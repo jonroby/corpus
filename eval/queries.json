@@ -1,0 +1,174 @@
+{
+  "version": 1,
+  "description": "SCOTUS RAG evaluation query set. Each query has hand-labeled ideal opinion IDs from the database.",
+  "queries": [
+    {
+      "id": "exact_01",
+      "category": "exact_term",
+      "query": "qualified immunity",
+      "ideal_opinion_ids": [9428863, 9429708, 9434118, 9433245, 145918, 9432538, 9430108, 9430110, 4541342, 9057374],
+      "notes": "Harlow v Fitzgerald (Powell), Davis v Scherer (Powell), Saucier v Katz (Kennedy), Behrens v Pelletier (Scalia), Pearson v Callahan (Alito), Wyatt v Cole, Forsyth v Pickard, Anderson v Creighton, Baxter"
+    },
+    {
+      "id": "exact_02",
+      "category": "exact_term",
+      "query": "strict scrutiny",
+      "ideal_opinion_ids": [9433165, 9434491, 9515869, 9433321, 9433731, 9434496, 2809763, 9842087, 9426857, 9432132],
+      "notes": "Adarand v Pena (O'Connor), Grutter v Bollinger (O'Connor), Fisher v UT (Kennedy), Bush v Vera (Thomas), Buckley v Am Const Law (Thomas), Reed v Gilbert, Paradise (O'Connor dissent)"
+    },
+    {
+      "id": "exact_03",
+      "category": "exact_term",
+      "query": "Chevron deference",
+      "ideal_opinion_ids": [9435311, 9434122, 9434121, 9499983, 9433944, 9434206, 868384, 9499984, 4511871, 3214779],
+      "notes": "Coeur Alaska (Scalia), Mead (Scalia dissent + Souter majority), Brand X (Breyer + Scalia), Christensen (Scalia), Edelman (O'Connor), Guedes (Gorsuch), Encino Motorcars (Kennedy)"
+    },
+    {
+      "id": "exact_04",
+      "category": "exact_term",
+      "query": "rational basis review",
+      "ideal_opinion_ids": [9888593, 9526994, 9435472, 9428413, 9430638, 9431426, 9500602, 9432867, 9842024, 9842079],
+      "notes": "Box v Planned Parenthood (Ginsburg), Central State (Stevens), Comstock (Kennedy), Jones (White), Lyng (Brennan), Kadrmas (Stevens), Armour (Breyer), Heller v Doe (Kennedy)"
+    },
+    {
+      "id": "exact_05",
+      "category": "exact_term",
+      "query": "fruit of the poisonous tree",
+      "ideal_opinion_ids": [9423779, 9423780, 9434689, 9434688, 9434683, 9425581, 9425976, 9427838, 9429930, 9422515],
+      "notes": "Harrison v US (Stewart majority + Black dissent), Patane (Breyer + Souter dissents), Seibert (Breyer), Calandra, US v Giordano, Crews (Brennan), Elstad, Wong Sun (Brennan)"
+    },
+    {
+      "id": "concept_01",
+      "category": "conceptual",
+      "query": "when can government take private property for public use without paying market value",
+      "ideal_opinion_ids": [142116, 9888773, 9888774, 9808643, 9808644, 9433013, 4409096, 4700820, 9435764, 110222],
+      "notes": "Kelo v New London, Knick v Township (Roberts + Thomas), Horne v USDA, Dolan v Tigard (Rehnquist), Clarke, eminent domain/takings cases"
+    },
+    {
+      "id": "concept_02",
+      "category": "conceptual",
+      "query": "protecting children from harmful media content",
+      "ideal_opinion_ids": [9434216, 9431811, 9431812, 9431813, 9434691, 9434693, 9433533, 9423666, 9427358, 9434244],
+      "notes": "Ashcroft v ACLU (Kennedy), Sable Communications (White + Scalia + Brennan), Ashcroft v Free Speech Coalition (Stevens + Breyer), Reno v ACLU (O'Connor), Ginsberg v NY (Brennan), FCC v Pacifica (Brennan dissent)"
+    },
+    {
+      "id": "concept_03",
+      "category": "conceptual",
+      "query": "limits on warrantless police searches of people and homes",
+      "ideal_opinion_ids": [9423552, 9428863, 9428782, 9426913, 9427641, 9429826, 9428491, 9427790, 4287285, 107729],
+      "notes": "Katz v US 1967 (Stewart), Harlow, Ross (Stevens), Chadwick (Burger), Sanders (Powell), Johns (O'Connor), Belton (Brennan dissent), Carpenter v US, Terry v Ohio"
+    },
+    {
+      "id": "concept_04",
+      "category": "conceptual",
+      "query": "government speech versus private speech in public forums",
+      "ideal_opinion_ids": [9435383, 9435384, 9435385, 9435386, 9435387, 6341013, 4181060, 9434948, 9434947, 9434136],
+      "notes": "Pleasant Grove v Summum (Alito + concurrences), Shurtleff v Boston, Matal v Tam, Garcetti v Ceballos (Breyer + Souter dissents), United Foods (Kennedy)"
+    },
+    {
+      "id": "meta_01",
+      "category": "metadata",
+      "query": "Scalia dissents about federalism",
+      "ideal_opinion_ids": [9431377, 9501449, 9433473, 9430891, 9433080, 9485549, 9782764, 9515868, 9268475, 9198251],
+      "notes": "Various Scalia dissents touching federalism: South Carolina v Baker, NFIB v Sebelius, De Buono, Granite Rock, Dobson, Arizona v US (Martinez), Gasperini, Kebodeaux, Anderson, Moore"
+    },
+    {
+      "id": "meta_02",
+      "category": "metadata",
+      "query": "Warren Court criminal procedure cases",
+      "ideal_opinion_ids": [9423552, 9422515, 9423482, 9422744, 9423065, 9421990, 9421355, 9422112, 9421384, 9422840],
+      "notes": "Katz v US, Wong Sun, Stovall v Denno (Brennan), NYT v Sullivan (Brennan), Griswold (Douglas), Levine (Frankfurter), Fikes (Frankfurter), McNeal (Douglas), Breithaupt (Warren dissent), Malloy v Hogan (Harlan dissent)"
+    },
+    {
+      "id": "meta_03",
+      "category": "metadata",
+      "query": "per curiam opinions about the First Amendment",
+      "ideal_opinion_ids": [107965, 108384, 110536, 111776, 107558, 108029, 130162, 108069, 106503, 108740],
+      "notes": "Brandenburg v Ohio, NYT v US (Pentagon Papers), Bellanca, Newport, DuBois Clubs, Kasky v Nike, Jones, Arlan's Store, Papish"
+    },
+    {
+      "id": "compound_01",
+      "category": "compound",
+      "query": "how has the Court treated stare decisis differently in constitutional versus statutory cases",
+      "ideal_opinion_ids": [9432391, 9888742, 9432364, 9432366, 9413188, 9515844, 9430160, 9435217, 9421123, 9432044],
+      "notes": "Payne v Tennessee (Scalia conc), Gamble v US (Thomas conc), Planned Parenthood v Casey plurality, Citizens United (Roberts conc), Alleyne (Alito dissent), Scanlon (Stevens), Davis (Scalia), International Boxing (Frankfurter), Patterson"
+    },
+    {
+      "id": "compound_02",
+      "category": "compound",
+      "query": "comparison of Brown v Board and Plessy v Ferguson reasoning on equal protection",
+      "ideal_opinion_ids": [105312, 9432680, 9433165, 8135684, 6353492, 9434491],
+      "notes": "Brown v Board (Warren), Casey (O'Connor), Adarand (O'Connor), Obergefell, Dobbs, Grutter. Plessy predates DB so we include cases that discuss both."
+    },
+    {
+      "id": "compound_03",
+      "category": "compound",
+      "query": "evolution of Fourth Amendment protections from physical trespass to reasonable expectation of privacy",
+      "ideal_opinion_ids": [9423552, 9423554, 107729, 4287285, 9428782, 9426913, 9427641, 9429826],
+      "notes": "Katz v US (Stewart majority + Harlan concurrence), Terry v Ohio, Carpenter v US, Ross, Chadwick, Sanders, Johns"
+    },
+    {
+      "id": "needle_01",
+      "category": "needle",
+      "query": "Tinker v Des Moines student armband protest",
+      "ideal_opinion_ids": [107841],
+      "notes": "Tinker v Des Moines (1969) — students wearing black armbands to protest Vietnam War"
+    },
+    {
+      "id": "needle_02",
+      "category": "needle",
+      "query": "Brandenburg v Ohio incitement test imminent lawless action",
+      "ideal_opinion_ids": [107965, 9424075, 9424076, 9424077],
+      "notes": "Brandenburg v Ohio (1969 per curiam) — established the imminent lawless action test"
+    },
+    {
+      "id": "needle_03",
+      "category": "needle",
+      "query": "New York Times v Sullivan actual malice standard for defamation of public officials",
+      "ideal_opinion_ids": [9422744, 106761],
+      "notes": "NYT v Sullivan (1964, Brennan) — actual malice standard"
+    },
+    {
+      "id": "needle_04",
+      "category": "needle",
+      "query": "Griswold v Connecticut right to privacy in marital relations contraceptives",
+      "ideal_opinion_ids": [9423065, 9423066, 9423067, 9423068, 9423069, 9423070],
+      "notes": "Griswold v Connecticut (1965) — penumbras of the Bill of Rights, right to privacy"
+    },
+    {
+      "id": "needle_05",
+      "category": "needle",
+      "query": "District of Columbia v Heller individual right to bear arms Second Amendment",
+      "ideal_opinion_ids": [9435156, 9435157, 9435159, 145777],
+      "notes": "DC v Heller (2008, Scalia) — Second Amendment protects individual right"
+    },
+    {
+      "id": "ambig_01",
+      "category": "ambiguous",
+      "query": "free speech",
+      "ideal_opinion_ids": [107965, 9422744, 107841, 9434136, 9435383, 6341013, 4181060, 9433533, 108384, 9424075],
+      "notes": "Broad query — Brandenburg, NYT v Sullivan, Tinker, United Foods, Summum, Shurtleff, Matal, Reno v ACLU, Pentagon Papers, Brandenburg per curiam"
+    },
+    {
+      "id": "ambig_02",
+      "category": "ambiguous",
+      "query": "due process",
+      "ideal_opinion_ids": [9423065, 108713, 9432680, 112786, 8135684, 6353492, 9422840, 9421384, 9421990, 9423482],
+      "notes": "Broad query — Griswold, Roe, Casey, Obergefell, Dobbs, Malloy, Breithaupt, Levine, Stovall"
+    },
+    {
+      "id": "ambig_03",
+      "category": "ambiguous",
+      "query": "executive power",
+      "ideal_opinion_ids": [9501449, 9435472, 1741, 9413188, 9434948, 9434947, 9485549],
+      "notes": "NFIB v Sebelius (Scalia), Comstock (Kennedy), Citizens United, Garcetti, Arizona v US — many cases vaguely relevant"
+    },
+    {
+      "id": "ambig_04",
+      "category": "ambiguous",
+      "query": "equal protection",
+      "ideal_opinion_ids": [105312, 9433165, 9434491, 9515869, 8135684, 6353492, 9432680, 9432132, 2809763, 9423065],
+      "notes": "Brown, Adarand, Grutter, Fisher, Obergefell, Dobbs, Casey, Metro Broadcasting, Reed v Gilbert, Griswold"
+    }
+  ]
+}
